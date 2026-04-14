@@ -1,14 +1,7 @@
 /**
  * useAlgorithmRunner Hook
  *
- * This custom hook manages the execution and animation of pathfinding algorithms.
- * It handles:
- * - Running the selected algorithm (Dijkstra, BFS, A*, etc.)
- * - Animating visited nodes and the shortest path
- * - Storing results for each algorithm
- * - Restoring visualizations when switching between algorithms
- *
- * Separating this logic keeps the main Grid component focused on layout and composition.
+ * Updated with Batched Animation logic to support high speeds.
  */
 
 import { useState, useCallback, useRef } from 'react';
@@ -47,7 +40,6 @@ export function useAlgorithmRunner(grid, startPos, finishPos, setGrid, isRunning
 
   /**
    * Clears all algorithm results and cached data.
-   * Called when regenerating or resetting the map.
    */
   const clearAlgorithmData = useCallback(() => {
     setDijkstraResult(null);
@@ -70,7 +62,6 @@ export function useAlgorithmRunner(grid, startPos, finishPos, setGrid, isRunning
 
   /**
    * Restores visualization for a specific algorithm when switching between them.
-   * Updates the grid to show the cached visited nodes and path for the selected algorithm.
    */
   const restoreVisualization = useCallback((algo) => {
     let visitedNodes, path;
@@ -100,65 +91,32 @@ export function useAlgorithmRunner(grid, startPos, finishPos, setGrid, isRunning
       const newGrid = prevGrid.map(row =>
         row.map(node => ({ ...node, isInPath: false, isVisited: false }))
       );
-      // Mark visited nodes
       visitedNodes.forEach(node => {
-        newGrid[node.row][node.col] = { ...newGrid[node.row][node.col], isVisited: true };
+        if (newGrid[node.row] && newGrid[node.row][node.col]) {
+          newGrid[node.row][node.col] = { ...newGrid[node.row][node.col], isVisited: true };
+        }
       });
-      // Mark path
       path.forEach(node => {
-        newGrid[node.row][node.col] = { ...newGrid[node.row][node.col], isInPath: true };
+        if (newGrid[node.row] && newGrid[node.row][node.col]) {
+          newGrid[node.row][node.col] = { ...newGrid[node.row][node.col], isInPath: true };
+        }
       });
       return newGrid;
     });
   }, [dijkstraVisitedNodes, dijkstraPath, bfsVisitedNodes, bfsPath, astarVisitedNodes, astarPath, astarWeightedVisitedNodes, astarWeightedPath, setGrid]);
 
-  /**
-   * Handles the algorithm selection change.
-   * Updates the selected algorithm and restores its visualization if available.
-   */
   const handleAlgorithmChange = useCallback((newAlgorithm) => {
     setAlgorithm(newAlgorithm);
     restoreVisualization(newAlgorithm);
   }, [restoreVisualization]);
 
   /**
-   * Animates the visited nodes being discovered by the algorithm.
-   * Shows each visited node with a delay to visualize the search process.
-   */
-  const animateVisitedThenPath = useCallback((visitedNodes, shortestPath, algo, onComplete) => {
-    let step = 0;
-    const visitedInterval = setInterval(() => {
-      if (step >= visitedNodes.length) {
-        clearInterval(visitedInterval);
-        // Now animate the shortest path
-        animateShortestPath(shortestPath, algo, onComplete);
-        return;
-      }
-
-      const node = visitedNodes[step];
-      setGrid(prevGrid => {
-        const newGrid = [...prevGrid];
-        newGrid[node.row] = [...newGrid[node.row]];
-        newGrid[node.row][node.col] = {
-          ...newGrid[node.row][node.col],
-          isVisited: true
-        };
-        return newGrid;
-      });
-
-      step++;
-    }, ANIMATION_TIMING.VISITED_STEP_DELAY);
-  }, [setGrid]);
-
-  /**
-   * Animates the shortest path from start to finish.
-   * Called after all visited nodes have been animated.
+   * ANIMATION LOGIC (OPTIMIZED FOR SPEED)
    */
   const animateShortestPath = useCallback((shortestPath, algo, onComplete) => {
-    // If no path, skip animation and mark complete
     if (shortestPath.length === 0) {
       setIsRunning(false);
-      setShowVisitedNodes(false); // Hide visited nodes by default after completion
+      setShowVisitedNodes(false);
       onComplete();
       return;
     }
@@ -168,7 +126,6 @@ export function useAlgorithmRunner(grid, startPos, finishPos, setGrid, isRunning
       if (step >= shortestPath.length) {
         clearInterval(pathInterval);
         setIsRunning(false);
-        // Animation complete: hide visited nodes by default, showing only the path
         setShowVisitedNodes(false);
         onComplete();
         return;
@@ -178,130 +135,125 @@ export function useAlgorithmRunner(grid, startPos, finishPos, setGrid, isRunning
       setGrid(prevGrid => {
         const newGrid = [...prevGrid];
         newGrid[node.row] = [...newGrid[node.row]];
-        newGrid[node.row][node.col] = {
-          ...newGrid[node.row][node.col],
-          isInPath: true
-        };
+        newGrid[node.row][node.col] = { ...newGrid[node.row][node.col], isInPath: true };
+        return newGrid;
+      });
+      step++;
+    }, 25); // Constant speed for path looks better
+  }, [setGrid, setIsRunning, setShowVisitedNodes]);
+
+  const animateVisitedThenPath = useCallback((visitedNodes, shortestPath, algo, onComplete) => {
+    let step = 0;
+
+    // SPEED FIX: If the delay is 0, we process 20 nodes per frame to make it "instant"
+    // If delay is high, we process 1 node to keep it smooth.
+    const isTurbo = ANIMATION_TIMING.VISITED_STEP_DELAY <= 5;
+    const nodesPerBatch = isTurbo ? 20 : 1;
+    const intervalDelay = isTurbo ? 10 : ANIMATION_TIMING.VISITED_STEP_DELAY;
+
+    const visitedInterval = setInterval(() => {
+      if (step >= visitedNodes.length) {
+        clearInterval(visitedInterval);
+        animateShortestPath(shortestPath, algo, onComplete);
+        return;
+      }
+
+      setGrid(prevGrid => {
+        const newGrid = [...prevGrid];
+        for (let i = 0; i < nodesPerBatch; i++) {
+          const index = step + i;
+          if (index < visitedNodes.length) {
+            const node = visitedNodes[index];
+            newGrid[node.row] = [...newGrid[node.row]];
+            newGrid[node.row][node.col] = {
+              ...newGrid[node.row][node.col],
+              isVisited: true
+            };
+          }
+        }
         return newGrid;
       });
 
-      step++;
-    }, ANIMATION_TIMING.PATH_STEP_DELAY);
-  }, [setGrid, setIsRunning, setShowVisitedNodes]);
+      step += nodesPerBatch;
+    }, intervalDelay);
+  }, [setGrid, animateShortestPath]);
 
   /**
-   * Runs the currently selected pathfinding algorithm.
-   * Executes the algorithm, calculates metrics, and starts the animation.
+   * RUN ALGORITHM
    */
   const runAlgorithm = useCallback((clearPathFn) => {
     if (isRunning) return;
 
-    // Clear previous path visualization
     clearPathFn();
 
-    // Create a fresh grid copy for the algorithm (to avoid mutating display grid during algorithm)
     const freshGrid = createFreshGrid(grid, startPos.row, startPos.col, finishPos.row, finishPos.col);
-
     const startNode = freshGrid[startPos.row][startPos.col];
     const finishNode = freshGrid[finishPos.row][finishPos.col];
 
     let visitedNodes, shortestPath;
 
-    // Execute the selected algorithm
     switch (algorithm) {
       case ALGORITHMS.DIJKSTRA:
         visitedNodes = dijkstra(freshGrid, startNode, finishNode);
         shortestPath = getNodesInShortestPathOrder(finishNode);
         break;
       case ALGORITHMS.BFS:
-        const bfsResult = bfs(freshGrid, startNode, finishNode);
-        visitedNodes = bfsResult.visitedNodes;
-        shortestPath = bfsResult.shortestPath;
+        const bfsRes = bfs(freshGrid, startNode, finishNode);
+        visitedNodes = bfsRes.visitedNodes;
+        shortestPath = bfsRes.shortestPath;
         break;
       case ALGORITHMS.ASTAR:
-        const astarResult = astar(freshGrid, startNode, finishNode);
-        visitedNodes = astarResult.visitedNodes;
-        shortestPath = astarResult.shortestPath;
+        const astarRes = astar(freshGrid, startNode, finishNode);
+        visitedNodes = astarRes.visitedNodes;
+        shortestPath = astarRes.shortestPath;
         break;
       case ALGORITHMS.ASTAR_WEIGHTED:
-        const astarWeightedResult = astarWeighted(freshGrid, startNode, finishNode);
-        visitedNodes = astarWeightedResult.visitedNodes;
-        shortestPath = astarWeightedResult.shortestPath;
+        const awRes = astarWeighted(freshGrid, startNode, finishNode);
+        visitedNodes = awRes.visitedNodes;
+        shortestPath = awRes.shortestPath;
         break;
       default:
         return;
     }
 
-    // Calculate metrics
     const hasPath = shortestPath.length > 0;
     const weight = hasPath ? shortestPath.reduce((sum, node) => sum + node.weight, 0) : 0;
-    const length = shortestPath.length;
-    const timeToGoal = visitedNodes.length * ANIMATION_TIMING.VISITED_STEP_DELAY;
-    const visitedCount = visitedNodes.length;
+    const resultData = {
+      weight,
+      length: shortestPath.length,
+      noPath: !hasPath,
+      timeToGoal: visitedNodes.length * ANIMATION_TIMING.VISITED_STEP_DELAY,
+      visitedCount: visitedNodes.length
+    };
 
-    // Store result and visited data for the specific algorithm
-    const resultData = { weight, length, noPath: !hasPath, timeToGoal, visitedCount };
-
-    switch (algorithm) {
-      case ALGORITHMS.DIJKSTRA:
-        setDijkstraResult(resultData);
-        setDijkstraVisitedNodes(visitedNodes);
-        setDijkstraPath(shortestPath);
-        break;
-      case ALGORITHMS.BFS:
-        setBfsResult(resultData);
-        setBfsVisitedNodes(visitedNodes);
-        setBfsPath(shortestPath);
-        break;
-      case ALGORITHMS.ASTAR:
-        setAstarResult(resultData);
-        setAstarVisitedNodes(visitedNodes);
-        setAstarPath(shortestPath);
-        break;
-      case ALGORITHMS.ASTAR_WEIGHTED:
-        setAstarWeightedResult(resultData);
-        setAstarWeightedVisitedNodes(visitedNodes);
-        setAstarWeightedPath(shortestPath);
-        break;
+    // Keep all your original state-setting logic
+    if (algorithm === ALGORITHMS.DIJKSTRA) {
+      setDijkstraResult(resultData); setDijkstraVisitedNodes(visitedNodes); setDijkstraPath(shortestPath);
+    } else if (algorithm === ALGORITHMS.BFS) {
+      setBfsResult(resultData); setBfsVisitedNodes(visitedNodes); setBfsPath(shortestPath);
+    } else if (algorithm === ALGORITHMS.ASTAR) {
+      setAstarResult(resultData); setAstarVisitedNodes(visitedNodes); setAstarPath(shortestPath);
+    } else if (algorithm === ALGORITHMS.ASTAR_WEIGHTED) {
+      setAstarWeightedResult(resultData); setAstarWeightedVisitedNodes(visitedNodes); setAstarWeightedPath(shortestPath);
     }
 
     setIsRunning(true);
     animationStartTime.current = Date.now();
 
-    // Start the animation sequence
     const onComplete = () => {
-      switch (algorithm) {
-        case ALGORITHMS.DIJKSTRA:
-          setDijkstraComplete(true);
-          break;
-        case ALGORITHMS.BFS:
-          setBfsComplete(true);
-          break;
-        case ALGORITHMS.ASTAR:
-          setAstarComplete(true);
-          break;
-        case ALGORITHMS.ASTAR_WEIGHTED:
-          setAstarWeightedComplete(true);
-          break;
-      }
+      if (algorithm === ALGORITHMS.DIJKSTRA) setDijkstraComplete(true);
+      if (algorithm === ALGORITHMS.BFS) setBfsComplete(true);
+      if (algorithm === ALGORITHMS.ASTAR) setAstarComplete(true);
+      if (algorithm === ALGORITHMS.ASTAR_WEIGHTED) setAstarWeightedComplete(true);
     };
 
     animateVisitedThenPath(visitedNodes, shortestPath, algorithm, onComplete);
   }, [grid, startPos, finishPos, algorithm, isRunning, setGrid, setIsRunning, setShowVisitedNodes, animateVisitedThenPath]);
 
   return {
-    // State
     algorithm,
-    dijkstraResult,
-    bfsResult,
-    astarResult,
-    astarWeightedResult,
-    dijkstraComplete,
-    bfsComplete,
-    astarComplete,
-    astarWeightedComplete,
-
-    // Actions
+    dijkstraResult, bfsResult, astarResult, astarWeightedResult,
+    dijkstraComplete, bfsComplete, astarComplete, astarWeightedComplete,
     setAlgorithm: handleAlgorithmChange,
     runAlgorithm,
     restoreVisualization,
